@@ -41,7 +41,7 @@ resource "clickhouse_service" "this" {
     }
 
     precondition {
-      condition     = !var.readonly || (var.warehouse_id != null && length(trimspace(var.warehouse_id)) > 0)
+      condition     = !var.readonly ? true : (var.warehouse_id == null ? false : length(trimspace(var.warehouse_id)) > 0)
       error_message = "warehouse_id must be set when readonly = true."
     }
   }
