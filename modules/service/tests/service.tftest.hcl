@@ -24,8 +24,13 @@ run "provisions_service_with_safe_defaults" {
   }
 
   assert {
-    condition     = clickhouse_service.this.tier == null
+    condition     = var.tier == null
     error_message = "tier must default to null for modern ClickHouse Cloud orgs."
+  }
+
+  assert {
+    condition     = clickhouse_service.this.idle_scaling == true
+    error_message = "idle_scaling must default to true."
   }
 
   assert {

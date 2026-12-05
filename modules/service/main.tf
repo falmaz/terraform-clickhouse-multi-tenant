@@ -13,7 +13,7 @@ resource "clickhouse_service" "this" {
 
   deletion_protection = var.deletion_protection
   release_channel     = var.release_channel
-  readonly            = var.readonly
+  readonly            = var.warehouse_id != null ? var.readonly : (var.readonly ? true : null)
   warehouse_id        = var.warehouse_id
 
   password_hash = var.password_hash
