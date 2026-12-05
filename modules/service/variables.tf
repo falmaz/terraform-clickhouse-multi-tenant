@@ -126,7 +126,7 @@ variable "password_hash" {
   sensitive   = true
 
   validation {
-    condition     = var.password_hash == null ? true : length(var.password_hash) == 44 && can(base64decode(var.password_hash))
+    condition     = var.password_hash == null ? true : can(regex("^[A-Za-z0-9+/]{43}=$", var.password_hash))
     error_message = "password_hash must be a 44-character base64-encoded SHA-256 digest (use base64sha256(), not hex sha256())."
   }
 }
