@@ -1,0 +1,166 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    name: Terraform Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+      - run: terraform fmt -check -recursive -diff
+
+  validate-and-test:
+    name: Validate & Test (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - modules/service
+          - modules/tenant
+          - modules/grants
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+          terraform_wrapper: false
+
+      - name: Terraform Init & Validate
+        working-directory: ${{ matrix.module }}
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Terraform Native Unit Tests (mock_provider)
+        working-directory: ${{ matrix.module }}
+        run: terraform test
+
+      - name: Setup TFLint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.55.1
+
+      - name: Run TFLint
+        working-directory: ${{ matrix.module }}
+        run: |
+          tflint --init --config="${{ github.workspace }}/.tflint.hcl"
+          tflint --config="${{ github.workspace }}/.tflint.hcl"
+
+  validate-examples:
+    name: Validate Example (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - examples/complete-multi-tenant/01-service
+          - examples/complete-multi-tenant/02-tenants
+          - examples/self-hosted-rbac
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+          terraform_wrapper: false
+      - working-directory: ${{ matrix.example }}
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+  integration-test:
+    name: Integration Test (Real ClickHouse)
+    runs-on: ubuntu-latest
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        env:
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: ci_admin_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports:
+          - 8123:8123
+          - 9000:9000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+          terraform_wrapper: false
+
+      - name: Wait for ClickHouse
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:8123/ping | grep -q "Ok."; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ClickHouse did not become ready in time" >&2
+          exit 1
+
+      - name: Apply, Verify Idempotency & RBAC, Destroy
+        working-directory: examples/self-hosted-rbac
+        env:
+          TF_VAR_clickhouse_host: "127.0.0.1"
+          TF_VAR_clickhouse_native_port: "9000"
+          TF_VAR_clickhouse_admin_user: "default"
+          TF_VAR_clickhouse_admin_password: "ci_admin_password"
+          TF_VAR_tenant_name: "demo_tenant"
+        run: |
+          TENANT_PASS="ci_tenant_secret_password_12345"
+          export TF_VAR_tenant_password_sha256_hash="$(printf '%s' "$TENANT_PASS" | sha256sum | awk '{print $1}')"
+
+          terraform init -input=false
+          terraform apply -auto-approve -input=false
+
+          # Verify zero drift on immediate re-plan
+          terraform plan -detailed-exitcode -input=false
+
+          # Verify tenant can create/query tables in its own DB
+          curl -sfS -u "demo_tenant_user:${TENANT_PASS}" \
+            "http://127.0.0.1:8123/?database=demo_tenant" \
+            --data-binary "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id"
+          curl -sfS -u "demo_tenant_user:${TENANT_PASS}" \
+            "http://127.0.0.1:8123/?database=demo_tenant" \
+            --data-binary "INSERT INTO events VALUES (1)"
+          curl -sfS -u "demo_tenant_user:${TENANT_PASS}" \
+            "http://127.0.0.1:8123/?database=demo_tenant" \
+            --data-binary "SELECT count() FROM events" | grep -qx "1"
+
+          # Verify global CREATE TEMPORARY TABLE privilege works
+          curl -sfS -u "demo_tenant_user:${TENANT_PASS}" \
+            "http://127.0.0.1:8123/?database=demo_tenant" \
+            --data-binary "CREATE TEMPORARY TABLE tmp_check (x UInt8) ENGINE = Memory"
+
+          # Verify guardrail max ceiling blocks exceeding max_memory_usage
+          if curl -sf -u "demo_tenant_user:${TENANT_PASS}" \
+            "http://127.0.0.1:8123/?max_memory_usage=99999999999" \
+            --data-binary "SELECT 1"; then
+            echo "Expected max_memory_usage ceiling to reject 99999999999" >&2
+            exit 1
+          fi
+
+          terraform destroy -auto-approve -input=false
+
+  security-scan:
+    name: Trivy IaC Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          exit-code: "1"
+          severity: HIGH,CRITICAL
