@@ -1,14 +1,18 @@
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = "= 1.11.4"
 
   required_providers {
     clickhousedbops = {
       source  = "ClickHouse/clickhousedbops"
-      version = ">= 1.0.0"
+      version = "~> 1.0"
     }
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0.0"
+      version = "= 5.80.0"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "= 3.6.3"
     }
   }
 }

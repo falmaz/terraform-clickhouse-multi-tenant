@@ -1,14 +1,14 @@
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = "= 1.11.4"
 
   required_providers {
     clickhouse = {
       source  = "ClickHouse/clickhouse"
-      version = ">= 3.44.0"
+      version = "~> 3.44.0"
     }
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0.0"
+      version = "= 5.80.0"
     }
   }
 }
